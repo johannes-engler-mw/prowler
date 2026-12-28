@@ -2,10 +2,15 @@ import contextlib
 import io
 import os
 import pathlib
+import threading
 from typing import Optional
 from uuid import UUID
 
+import requests
 from colorama import Style
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
+from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
 # The StackIT SDK is a hard dependency of the provider (declared in
 # pyproject.toml). Import it at module level, like every other Prowler
@@ -13,6 +18,7 @@ from colorama import Style
 # imported and is reported by Provider.init_global_provider as a critical
 # error and a non-zero exit, instead of being swallowed later by the check
 # loader and surfacing as a misleading empty report.
+from stackit.core.auth_methods.key_auth import KeyAuth, ServiceAccountKey
 from stackit.core.configuration import Configuration
 from stackit.iaas import DefaultApi as IaasDefaultApi
 from stackit.objectstorage import DefaultApi as ObjectStorageDefaultApi
@@ -40,12 +46,39 @@ from prowler.providers.stackit.lib.mutelist.mutelist import StackITMutelist
 from prowler.providers.stackit.models import StackITIdentityInfo
 
 STACKIT_REGIONS_JSON_FILE = "stackit_regions_by_service.json"
+STACKIT_EMPTY_CREDENTIALS_FILE = "stackit_empty_credentials.json"
 
 
 @contextlib.contextmanager
 def suppress_stderr():
     with contextlib.redirect_stderr(io.StringIO()):
         yield
+
+
+class ReauthenticatingKeyAuth(requests.auth.AuthBase):
+    """
+    Key authentication that logs in again when the token refresh fails.
+
+    The SDK keeps retrying a rejected refresh token until that token expires.
+    The service account key itself can still be valid, so log in with it before
+    giving up. If that login fails too, its error is the one raised.
+    """
+
+    def __init__(self, key_auth: KeyAuth):
+        self._key_auth = key_auth
+        self._lock = threading.Lock()
+
+    def __call__(self, request):
+        with self._lock:
+            try:
+                return self._key_auth(request)
+            except requests.RequestException:
+                expired = self._key_auth
+                self._key_auth = KeyAuth(
+                    expired.service_account_key, expired.token_endpoint
+                )
+                expired.close()
+                return self._key_auth(request)
 
 
 class StackitProvider(Provider):
@@ -188,7 +221,7 @@ class StackitProvider(Provider):
                 project_name=project_name,
                 audited_regions=self._audited_regions,
             )
-        except StackITInvalidTokenError:
+        except (StackITInvalidTokenError, StackITAPIError):
             # Re-raise authentication errors without wrapping to avoid verbose output
             raise
         except Exception as e:
@@ -236,6 +269,10 @@ class StackitProvider(Provider):
         """Generate regional API clients for the given service.
 
         Returns dict: {"eu01": DefaultApi_client, "eu02": DefaultApi_client}
+
+        Raises:
+            StackITInvalidTokenError: If the key is malformed or rejected
+            StackITAPIError: If no access token can be obtained
         """
         api_class = self._SERVICE_API_CLASS.get(service, IaasDefaultApi)
         regional_clients = {}
@@ -245,15 +282,100 @@ class StackitProvider(Provider):
 
         for region in service_regions:
             with suppress_stderr():
-                config = self._build_sdk_configuration(
+                client = self._build_api_client(
+                    api_class,
                     self._service_account_key_path,
                     self._service_account_key,
                 )
-                client = api_class(config)
                 client.region = region  # Attach region attribute
                 regional_clients[region] = client
 
         return regional_clients
+
+    @staticmethod
+    def _build_api_client(
+        api_class, service_account_key_path: str, service_account_key: str = None
+    ):
+        """
+        Build an authenticated StackIT API client.
+
+        The SDK obtains the first access token while the client is built, so
+        every error here means that nothing can be scanned.
+
+        Args:
+            api_class: The SDK ``DefaultApi`` class to instantiate
+            service_account_key_path: Path to the service account key file
+            service_account_key: Inline service account key content
+
+        Returns:
+            The API client
+
+        Raises:
+            StackITInvalidTokenError: If the key is malformed or rejected
+            StackITAPIError: If no access token can be obtained
+        """
+        try:
+            client = api_class(
+                StackitProvider._build_sdk_configuration(
+                    service_account_key_path, service_account_key
+                )
+            )
+        except StackITInvalidTokenError:
+            raise
+        except Exception as error:
+            if StackitProvider._get_key_rejection_status(error):
+                StackitProvider.handle_api_error(error)
+            if isinstance(error, requests.RequestException):
+                reason = error.__cause__ or error
+            else:
+                # Key parsing errors can quote the key, so only name them
+                reason = type(error).__name__
+            message = f"Could not get an access token from StackIT: {reason}"
+            logger.critical(message)
+            raise StackITAPIError(
+                file="stackit_provider.py", original_exception=None, message=message
+            ) from None
+
+        session = client.api_client.rest_client.session
+        if isinstance(session.auth, KeyAuth):
+            session.auth = ReauthenticatingKeyAuth(session.auth)
+        return client
+
+    @staticmethod
+    def _parse_inline_key(service_account_key: str) -> ServiceAccountKey:
+        """
+        Parse the inline key content and check that it can sign token requests.
+
+        Args:
+            service_account_key: JSON content of a StackIT service account key
+
+        Returns:
+            ServiceAccountKey: The parsed key
+
+        Raises:
+            StackITInvalidTokenError: If the content is not a StackIT service
+                account key with a usable RSA private key
+        """
+        try:
+            key = ServiceAccountKey.model_validate_json(service_account_key)
+            private_key = load_pem_private_key(
+                (key.credentials.private_key or "").encode(), password=None
+            )
+            if isinstance(private_key, RSAPrivateKey):
+                return key
+        except (TypeError, ValueError, UnsupportedAlgorithm):
+            # The original error can quote the key content, so it is dropped
+            pass
+        message = (
+            "StackIT service account key content is not valid. Provide the "
+            "complete key JSON, including an unencrypted RSA private key"
+        )
+        logger.critical(message)
+        raise StackITInvalidTokenError(
+            file="stackit_provider.py",
+            original_exception=None,
+            message=message,
+        ) from None
 
     @staticmethod
     def _build_sdk_configuration(
@@ -268,11 +390,31 @@ class StackitProvider(Provider):
         the RSA challenge and refreshes access tokens internally for the
         life of the scan.
 
+        The SDK accepts ``service_account_key`` in ``Configuration`` but never
+        reads it, so the inline key is passed as an explicit ``KeyAuth``.
+
         Kept as a static helper so ``test_connection`` (which has no provider
         instance) can reuse it.
+
+        Raises:
+            StackITInvalidTokenError: If the inline key content is not a
+                StackIT service account key with a usable private key
         """
         if service_account_key:
-            return Configuration(service_account_key=service_account_key)
+            key = StackitProvider._parse_inline_key(service_account_key)
+            # The SDK loads its other credential sources (environment variables
+            # and the default credentials file) even with explicit
+            # authentication, and fails if one is unusable. Empty paths and an
+            # empty credentials file keep it from reading them.
+            configuration = Configuration(
+                service_account_key_path="",
+                private_key_path="",
+                credentials_file_path=str(
+                    pathlib.Path(__file__).parent / STACKIT_EMPTY_CREDENTIALS_FILE
+                ),
+            )
+            configuration.custom_auth = KeyAuth(key, configuration.token_endpoint)
+            return configuration
         return Configuration(service_account_key_path=service_account_key_path)
 
     @property
@@ -448,16 +590,19 @@ class StackitProvider(Provider):
             str: The project name, or empty string if unavailable.
 
         Raises:
-            StackITInvalidTokenError: If the credentials are rejected with a
-                401 response when contacting Resource Manager.
+            StackITInvalidTokenError: If the credentials are malformed,
+                rejected by the token endpoint, or rejected with a 401
+                response when contacting Resource Manager.
+            StackITAPIError: If no access token can be obtained. Unlike the
+                project name, a token is required to scan anything.
         """
         try:
             with suppress_stderr():
-                config = self._build_sdk_configuration(
+                client = self._build_api_client(
+                    ResourceManagerDefaultApi,
                     self._service_account_key_path,
                     self._service_account_key,
                 )
-                client = ResourceManagerDefaultApi(config)
 
                 # Fetch project details - validates that the credentials
                 # can mint a token; permission to read this specific
@@ -475,6 +620,8 @@ class StackitProvider(Provider):
             logger.info(f"Successfully retrieved project name: {project_name}")
             return project_name
 
+        except (StackITInvalidTokenError, StackITAPIError):
+            raise
         except Exception as e:
             status = getattr(e, "status", None)
             if status == 401:
@@ -507,6 +654,28 @@ class StackitProvider(Provider):
             return ""
 
     @staticmethod
+    def _get_key_rejection_status(exception: Exception) -> Optional[int]:
+        """
+        Return the HTTP status with which the token endpoint rejected the key.
+
+        When the SDK cannot mint an access token it raises a generic
+        ``RequestException`` whose cause holds the HTTP response. Only client
+        errors about the credentials count as a rejection, so an outage or
+        rate limit is not reported as an invalid key.
+
+        Args:
+            exception: The exception caught from the StackIT SDK
+
+        Returns:
+            Optional[int]: The HTTP status, or None if the key was not rejected
+        """
+        if not isinstance(exception, requests.RequestException):
+            return None
+        response = getattr(exception.__cause__, "response", None)
+        status = getattr(response, "status_code", None)
+        return status if status in (400, 401, 403) else None
+
+    @staticmethod
     def handle_api_error(exception: Exception) -> None:
         """
         Centralized handler for StackIT API errors across all services.
@@ -521,11 +690,12 @@ class StackitProvider(Provider):
 
         Raises:
             StackITInvalidTokenError: If the error is a 401 Unauthorized or
-                a 403 Forbidden response
+                a 403 Forbidden response, or the token endpoint rejected the key
             Exception: Re-raises the original exception otherwise
         """
         status = getattr(exception, "status", None)
-        if status == 401:
+        rejection_status = StackitProvider._get_key_rejection_status(exception)
+        if status == 401 or rejection_status:
             logger.critical(
                 "StackIT service account key was rejected. Verify the key "
                 "file referenced by STACKIT_SERVICE_ACCOUNT_KEY_PATH is the "
@@ -534,7 +704,7 @@ class StackitProvider(Provider):
             raise StackITInvalidTokenError(
                 file="stackit_provider.py",
                 original_exception=None,  # Don't include verbose HTTP details
-                message="StackIT service account key was rejected (401)",
+                message=f"StackIT service account key was rejected ({rejection_status or status})",
             )
         if status == 403:
             logger.critical(
@@ -586,11 +756,11 @@ class StackitProvider(Provider):
             )
 
             with suppress_stderr():
-                config = StackitProvider._build_sdk_configuration(
+                client = StackitProvider._build_api_client(
+                    ResourceManagerDefaultApi,
                     service_account_key_path,
                     service_account_key,
                 )
-                client = ResourceManagerDefaultApi(config)
                 client.get_project(id=project_id)
 
             logger.info(

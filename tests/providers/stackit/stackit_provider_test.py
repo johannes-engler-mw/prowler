@@ -1,10 +1,17 @@
 """Tests for StackIT Provider input validation."""
 
+import json
+import time
 import types
 from argparse import Namespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
+from urllib.parse import parse_qs
 
+import jwt
 import pytest
+import requests
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
 import prowler.providers.common.provider as common_provider
 import prowler.providers.stackit.stackit_provider as stackit_provider_module
@@ -202,7 +209,6 @@ class TestStackITProviderInitialization:
 
 class TestStackITProviderTestConnection:
     KEY_PATH = "/tmp/sa-key.json"
-    KEY_CONTENT = '{"keyId": "abc", "publicKey": "..."}'
     PROJECT_ID = "12345678-1234-1234-1234-123456789abc"
 
     @pytest.fixture
@@ -213,6 +219,7 @@ class TestStackITProviderTestConnection:
                 self.service_account_key = service_account_key
 
         class FakeDefaultApi:
+            api_client = MagicMock()
             error = None
             calls = []
 
@@ -248,32 +255,6 @@ class TestStackITProviderTestConnection:
         assert connection == Connection(is_connected=True)
         assert fake_stackit_resourcemanager.calls == [
             (self.KEY_PATH, None, self.PROJECT_ID)
-        ]
-
-    def test_connection_success_with_inline_key(self, fake_stackit_resourcemanager):
-        """The inline key path takes precedence over the file path."""
-        connection = StackitProvider.test_connection(
-            project_id=self.PROJECT_ID,
-            service_account_key=self.KEY_CONTENT,
-        )
-
-        assert connection == Connection(is_connected=True)
-        assert fake_stackit_resourcemanager.calls == [
-            (None, self.KEY_CONTENT, self.PROJECT_ID)
-        ]
-
-    def test_connection_inline_key_overrides_path(self, fake_stackit_resourcemanager):
-        connection = StackitProvider.test_connection(
-            project_id=self.PROJECT_ID,
-            service_account_key_path=self.KEY_PATH,
-            service_account_key=self.KEY_CONTENT,
-        )
-
-        assert connection == Connection(is_connected=True)
-        # When the inline key is present the SDK is configured with it and
-        # the key path is not passed on at all.
-        assert fake_stackit_resourcemanager.calls == [
-            (None, self.KEY_CONTENT, self.PROJECT_ID)
         ]
 
     def test_connection_resource_manager_403_does_not_fail_service_discovery(
@@ -348,6 +329,7 @@ class TestStackITProviderGetProjectName:
                 self.service_account_key = service_account_key
 
         class FakeDefaultApi:
+            api_client = MagicMock()
             error = None
 
             def __init__(self, config):
@@ -462,10 +444,14 @@ class TestGenerateRegionalClients:
             pass
 
         class FakeIaasClient:
+            api_client = MagicMock()
+
             def __init__(self, config):
                 pass
 
         class FakeObjStorageClient:
+            api_client = MagicMock()
+
             def __init__(self, config):
                 pass
 
@@ -510,3 +496,454 @@ class TestGenerateRegionalClients:
 
         assert "eu01" in clients
         assert isinstance(clients["eu01"], FakeIaasClient)
+
+
+class TestStackITProviderInlineKey:
+    """Exercise the inline key against the real SDK, faking only HTTP."""
+
+    PROJECT_ID = "12345678-1234-1234-1234-123456789abc"
+    INLINE_ISSUER = "inline@sa.stackit.cloud"
+    SECRET = "super-secret-material"
+
+    @pytest.fixture(scope="class")
+    def private_key(self):
+        return (
+            rsa.generate_private_key(public_exponent=65537, key_size=2048)
+            .private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            )
+            .decode()
+        )
+
+    @pytest.fixture
+    def stackit_http(self, monkeypatch):
+        """Fake the token endpoint and Resource Manager at the HTTP layer."""
+        for variable in (
+            "STACKIT_SERVICE_ACCOUNT_KEY",
+            "STACKIT_SERVICE_ACCOUNT_KEY_PATH",
+            "STACKIT_SERVICE_ACCOUNT_TOKEN",
+            "STACKIT_PRIVATE_KEY_PATH",
+            "STACKIT_CREDENTIALS_PATH",
+            "STACKIT_TOKEN_BASEURL",
+        ):
+            monkeypatch.delenv(variable, raising=False)
+
+        access_token = jwt.encode({"exp": int(time.time()) + 3600}, "x" * 32)
+        recorded = types.SimpleNamespace(
+            access_token=access_token, issuers=[], authorizations=[]
+        )
+
+        def send(_session, request, **_kwargs):
+            response = requests.Response()
+            response.request = request
+            response.url = request.url
+            response.headers["Content-Type"] = "application/json"
+            response.status_code = 200
+            if request.url.endswith("/token"):
+                assertion = parse_qs(request.body)["assertion"][0]
+                claims = jwt.decode(assertion, options={"verify_signature": False})
+                recorded.issuers.append(claims["iss"])
+                body = {"access_token": access_token, "refresh_token": access_token}
+            else:
+                authorization = request.headers.get("Authorization")
+                recorded.authorizations.append(authorization)
+                if authorization == f"Bearer {access_token}":
+                    timestamp = "2026-01-01T00:00:00Z"
+                    body = {
+                        "projectId": self.PROJECT_ID,
+                        "containerId": "my-project",
+                        "name": "My Project",
+                        "lifecycleState": "ACTIVE",
+                        "creationTime": timestamp,
+                        "updateTime": timestamp,
+                        "parent": {
+                            "id": self.PROJECT_ID,
+                            "containerId": "my-org",
+                            "type": "ORGANIZATION",
+                        },
+                    }
+                else:
+                    response.status_code = 401
+                    body = {"message": "unauthorized"}
+            response._content = json.dumps(body).encode()
+            return response
+
+        monkeypatch.setattr(requests.Session, "send", send)
+        return recorded
+
+    def _key_content(self, private_key, issuer=INLINE_ISSUER):
+        credentials = {
+            "kid": "key-id",
+            "iss": issuer,
+            "sub": "subject",
+            "aud": "https://stackit-service-account-prod.example",
+        }
+        if private_key:
+            credentials["privateKey"] = private_key
+        return json.dumps(
+            {
+                "id": "key-id",
+                "publicKey": "public-key",
+                "createdAt": "2026-01-01T00:00:00.000+00:00",
+                "keyType": "USER_MANAGED",
+                "keyOrigin": "GENERATED",
+                "keyAlgorithm": "RSA_2048",
+                "active": True,
+                "credentials": credentials,
+            }
+        )
+
+    def _make_provider(self, key_content):
+        provider = object.__new__(StackitProvider)
+        provider._service_account_key_path = None
+        provider._service_account_key = key_content
+        provider._project_id = self.PROJECT_ID
+        return provider
+
+    def test_inline_key_authenticates_requests(self, stackit_http, private_key):
+        connection = StackitProvider.test_connection(
+            project_id=self.PROJECT_ID,
+            service_account_key=self._key_content(private_key),
+        )
+
+        assert connection == Connection(is_connected=True)
+        assert stackit_http.issuers == [self.INLINE_ISSUER]
+        assert stackit_http.authorizations == [f"Bearer {stackit_http.access_token}"]
+
+    def test_inline_key_fetches_project_name(self, stackit_http, private_key):
+        provider = self._make_provider(self._key_content(private_key))
+
+        assert provider._get_project_name() == "My Project"
+
+    def test_inline_key_overrides_key_path(
+        self, stackit_http, private_key, monkeypatch, tmp_path
+    ):
+        """The SDK reads the key path variable itself, so it must not win."""
+        key_file = tmp_path / "sa-key.json"
+        key_file.write_text(self._key_content(private_key, "path@sa.stackit.cloud"))
+        monkeypatch.setenv("STACKIT_SERVICE_ACCOUNT_KEY_PATH", str(key_file))
+
+        connection = StackitProvider.test_connection(
+            project_id=self.PROJECT_ID,
+            service_account_key_path=str(key_file),
+            service_account_key=self._key_content(private_key),
+        )
+
+        assert connection == Connection(is_connected=True)
+        assert stackit_http.issuers == [self.INLINE_ISSUER]
+
+    def test_inline_key_ignores_missing_key_path_file(
+        self, stackit_http, private_key, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv(
+            "STACKIT_SERVICE_ACCOUNT_KEY_PATH", str(tmp_path / "missing.json")
+        )
+
+        connection = StackitProvider.test_connection(
+            project_id=self.PROJECT_ID,
+            service_account_key=self._key_content(private_key),
+        )
+
+        assert connection == Connection(is_connected=True)
+
+    @pytest.mark.parametrize(
+        "variable",
+        ["STACKIT_PRIVATE_KEY_PATH", "STACKIT_CREDENTIALS_PATH"],
+    )
+    def test_inline_key_ignores_other_credential_variables(
+        self, stackit_http, private_key, monkeypatch, tmp_path, variable
+    ):
+        monkeypatch.setenv(variable, str(tmp_path / "missing"))
+
+        connection = StackitProvider.test_connection(
+            project_id=self.PROJECT_ID,
+            service_account_key=self._key_content(private_key),
+        )
+
+        assert connection == Connection(is_connected=True)
+        assert stackit_http.issuers == [self.INLINE_ISSUER]
+
+    def test_inline_key_ignores_default_credentials_file(
+        self, stackit_http, private_key, monkeypatch, tmp_path
+    ):
+        credentials_file = tmp_path / ".stackit" / "credentials.json"
+        credentials_file.parent.mkdir()
+        credentials_file.write_text("not json")
+        monkeypatch.setenv("HOME", str(tmp_path))
+
+        connection = StackitProvider.test_connection(
+            project_id=self.PROJECT_ID,
+            service_account_key=self._key_content(private_key),
+        )
+
+        assert connection == Connection(is_connected=True)
+
+    @pytest.mark.parametrize("unusable", ["not_pem", "encrypted", "not_rsa"])
+    def test_unusable_private_key_fails_without_leaking_it(
+        self, stackit_http, unusable, caplog
+    ):
+        def to_pem(key, encryption):
+            return key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                encryption,
+            ).decode()
+
+        if unusable == "not_pem":
+            private_key = self.SECRET
+        elif unusable == "encrypted":
+            private_key = to_pem(
+                rsa.generate_private_key(public_exponent=65537, key_size=2048),
+                serialization.BestAvailableEncryption(b"password"),
+            )
+        else:
+            private_key = to_pem(
+                ec.generate_private_key(ec.SECP256R1()), serialization.NoEncryption()
+            )
+        key_content = self._key_content(private_key)
+
+        with pytest.raises(StackITInvalidTokenError) as connection_error:
+            StackitProvider.test_connection(
+                project_id=self.PROJECT_ID, service_account_key=key_content
+            )
+        with pytest.raises(StackITInvalidTokenError):
+            self._make_provider(key_content)._get_project_name()
+
+        assert private_key not in str(connection_error.value)
+        assert private_key not in caplog.text
+        assert connection_error.value.__suppress_context__
+        assert stackit_http.issuers == []
+
+    def test_unusable_private_key_stops_the_cli(
+        self, stackit_http, monkeypatch, tmp_path
+    ):
+        """The scan must not finish with exit code 0 and no findings."""
+        from prowler.__main__ import prowler
+
+        monkeypatch.setenv(
+            "STACKIT_SERVICE_ACCOUNT_KEY", self._key_content(self.SECRET)
+        )
+        monkeypatch.setenv("STACKIT_PROJECT_ID", self.PROJECT_ID)
+        monkeypatch.setattr(
+            "sys.argv", ["prowler", "stackit", "--no-banner", "-o", str(tmp_path)]
+        )
+
+        with pytest.raises(SystemExit) as exit_error:
+            prowler()
+
+        assert exit_error.value.code == 1
+
+    @pytest.mark.parametrize(
+        "malformed",
+        ["not_json", "missing_fields", "missing_private_key"],
+    )
+    def test_malformed_inline_key_fails_without_leaking_it(
+        self, stackit_http, malformed, caplog
+    ):
+        key_content = {
+            "not_json": self.SECRET,
+            "missing_fields": json.dumps({"privateKey": self.SECRET}),
+            "missing_private_key": self._key_content(None, issuer=self.SECRET),
+        }[malformed]
+
+        with pytest.raises(StackITInvalidTokenError) as connection_error:
+            StackitProvider.test_connection(
+                project_id=self.PROJECT_ID, service_account_key=key_content
+            )
+        with pytest.raises(StackITInvalidTokenError):
+            self._make_provider(key_content)._get_project_name()
+
+        assert self.SECRET not in str(connection_error.value)
+        assert self.SECRET not in caplog.text
+        # The parsing error quotes the key, so it must not reach tracebacks.
+        assert connection_error.value.__cause__ is None
+        assert connection_error.value.__suppress_context__
+        assert stackit_http.issuers == []
+
+
+class TestStackITProviderTokenEndpointErrors:
+    """The real SDK raises while building a client when no token is minted."""
+
+    PROJECT_ID = "12345678-1234-1234-1234-123456789abc"
+
+    @pytest.fixture
+    def key_path(self, tmp_path, monkeypatch):
+        for variable in (
+            "STACKIT_SERVICE_ACCOUNT_KEY_PATH",
+            "STACKIT_SERVICE_ACCOUNT_TOKEN",
+            "STACKIT_PRIVATE_KEY_PATH",
+            "STACKIT_CREDENTIALS_PATH",
+            "STACKIT_TOKEN_BASEURL",
+        ):
+            monkeypatch.delenv(variable, raising=False)
+        private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        key_file = tmp_path / "sa-key.json"
+        key_file.write_text(
+            json.dumps(
+                {
+                    "id": "key-id",
+                    "publicKey": "public-key",
+                    "createdAt": "2026-01-01T00:00:00.000+00:00",
+                    "keyType": "USER_MANAGED",
+                    "keyOrigin": "GENERATED",
+                    "keyAlgorithm": "RSA_2048",
+                    "active": True,
+                    "credentials": {
+                        "kid": "key-id",
+                        "iss": "issuer",
+                        "sub": "subject",
+                        "aud": "audience",
+                        "privateKey": private_key.private_bytes(
+                            serialization.Encoding.PEM,
+                            serialization.PrivateFormat.PKCS8,
+                            serialization.NoEncryption(),
+                        ).decode(),
+                    },
+                }
+            )
+        )
+        return str(key_file)
+
+    def _set_token_endpoint(self, monkeypatch, status=None):
+        """Answer with an HTTP status, or be unreachable when it is None."""
+
+        def send(_session, request, **_kwargs):
+            assert request.url.endswith("/token")
+            if status is None:
+                raise requests.ConnectionError("unreachable")
+            response = requests.Response()
+            response.status_code = status
+            response.request = request
+            response.url = request.url
+            response._content = b"{}"
+            return response
+
+        monkeypatch.setattr(requests.Session, "send", send)
+
+    def _make_provider(self, key_path):
+        provider = object.__new__(StackitProvider)
+        provider._service_account_key_path = key_path
+        provider._service_account_key = None
+        provider._project_id = self.PROJECT_ID
+        provider._audited_regions = {"eu01"}
+        return provider
+
+    @pytest.mark.parametrize("status", [400, 401, 403])
+    def test_rejected_key_raises_invalid_token(self, monkeypatch, key_path, status):
+        self._set_token_endpoint(monkeypatch, status)
+        provider = self._make_provider(key_path)
+
+        with pytest.raises(StackITInvalidTokenError):
+            provider._get_project_name()
+        with pytest.raises(StackITInvalidTokenError):
+            provider.generate_regional_clients("iaas")
+        with pytest.raises(StackITInvalidTokenError):
+            StackitProvider.test_connection(
+                project_id=self.PROJECT_ID, service_account_key_path=key_path
+            )
+
+    @pytest.mark.parametrize("status", [None, 429, 503])
+    def test_unavailable_token_endpoint_is_not_a_rejected_key(
+        self, monkeypatch, key_path, status
+    ):
+        self._set_token_endpoint(monkeypatch, status)
+        provider = self._make_provider(key_path)
+
+        with pytest.raises(StackITAPIError, match="access token"):
+            provider._get_project_name()
+        with pytest.raises(StackITAPIError, match="access token"):
+            provider.generate_regional_clients("iaas")
+        with pytest.raises(StackITAPIError):
+            StackitProvider.test_connection(
+                project_id=self.PROJECT_ID, service_account_key_path=key_path
+            )
+
+    def test_unusable_key_file_is_fatal_without_leaking_it(self, tmp_path, key_path):
+        key_file = tmp_path / "malformed.json"
+        key_file.write_text('{"privateKey": "super-secret-material"}')
+
+        with pytest.raises(StackITAPIError) as error:
+            self._make_provider(str(key_file))._get_project_name()
+
+        assert "super-secret-material" not in str(error.value)
+        assert error.value.__suppress_context__
+
+    def test_unavailable_token_endpoint_stops_the_cli(
+        self, monkeypatch, key_path, tmp_path
+    ):
+        """The scan must not finish with exit code 0 and no findings."""
+        from prowler.__main__ import prowler
+
+        self._set_token_endpoint(monkeypatch, 503)
+        monkeypatch.setenv("STACKIT_SERVICE_ACCOUNT_KEY_PATH", key_path)
+        monkeypatch.setenv("STACKIT_PROJECT_ID", self.PROJECT_ID)
+        monkeypatch.setattr(
+            "sys.argv", ["prowler", "stackit", "--no-banner", "-o", str(tmp_path)]
+        )
+
+        with pytest.raises(SystemExit) as exit_error:
+            prowler()
+
+        assert exit_error.value.code == 1
+
+    @pytest.mark.parametrize(
+        "login_status, expected_error",
+        [
+            (200, None),
+            (400, StackITInvalidTokenError),
+            (503, requests.RequestException),
+        ],
+    )
+    def test_rejected_refresh_token_logs_in_again_with_the_key(
+        self, monkeypatch, key_path, login_status, expected_error
+    ):
+        """Only a rejected login, not a rejected refresh, means a bad key."""
+        grants = []
+
+        def send(_session, request, **_kwargs):
+            response = requests.Response()
+            response.request = request
+            response.url = request.url
+            response.headers["Content-Type"] = "application/json"
+            response.status_code = 200
+            body = {"items": []}
+            if request.url.endswith("/token"):
+                is_refresh = "grant_type=refresh_token" in request.body
+                is_first_login = not grants
+                grants.append("refresh" if is_refresh else "login")
+                if is_refresh:
+                    response.status_code = 400
+                elif not is_first_login:
+                    response.status_code = login_status
+                # The first token is already inside the renewal window
+                lifetime = 60 if is_first_login else 3600
+                body = {
+                    "access_token": jwt.encode(
+                        {"exp": int(time.time()) + lifetime}, "x" * 32
+                    ),
+                    "refresh_token": jwt.encode(
+                        {"exp": int(time.time()) + 86400}, "x" * 32
+                    ),
+                }
+            response._content = json.dumps(body).encode()
+            return response
+
+        monkeypatch.setattr(requests.Session, "send", send)
+        client = self._make_provider(key_path).generate_regional_clients("iaas")["eu01"]
+
+        def list_servers():
+            try:
+                return client.list_servers(project_id=self.PROJECT_ID, region="eu01")
+            except Exception as error:
+                StackitProvider.handle_api_error(error)
+
+        if expected_error:
+            with pytest.raises(expected_error):
+                list_servers()
+        else:
+            assert list_servers().items == []
+        assert grants[0] == "login"
+        assert "refresh" in grants
+        assert grants[-1] == "login"

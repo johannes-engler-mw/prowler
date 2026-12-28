@@ -293,9 +293,11 @@ Both are flagged as unrestricted. A `null` value is **more permissive** than an 
 
 The StackIT provider requires the following Python packages (automatically installed with Prowler):
 
-- **stackit-core** (v0.2.0): Core SDK for StackIT API authentication and configuration
-- **stackit-iaas** (v1.4.0): IaaS service SDK for managing compute resources
-- **stackit-resourcemanager** (v0.8.0): Resource Manager SDK for fetching project metadata (e.g., project names)
+- **stackit-core** (v0.4.0): Core SDK for StackIT API authentication and configuration
+- **stackit-iaas** (v1.7.0): IaaS service SDK for managing compute resources
+- **stackit-objectstorage** (v1.7.0): Object Storage SDK for reading buckets, retention settings, and access keys
+- **stackit-ske** (v1.13.0): Kubernetes Engine (SKE) SDK for reading clusters
+- **stackit-resourcemanager** (v0.12.0): Resource Manager SDK for fetching project metadata (e.g., project names)
 
 These dependencies are defined in `pyproject.toml` and installed automatically with:
 
