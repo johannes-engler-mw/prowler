@@ -4,7 +4,7 @@ import json
 import time
 import types
 from argparse import Namespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs
 
 import jwt
@@ -219,6 +219,7 @@ class TestStackITProviderTestConnection:
                 self.service_account_key = service_account_key
 
         class FakeDefaultApi:
+            api_client = MagicMock()
             error = None
             calls = []
 
@@ -328,6 +329,7 @@ class TestStackITProviderGetProjectName:
                 self.service_account_key = service_account_key
 
         class FakeDefaultApi:
+            api_client = MagicMock()
             error = None
 
             def __init__(self, config):
@@ -442,10 +444,14 @@ class TestGenerateRegionalClients:
             pass
 
         class FakeIaasClient:
+            api_client = MagicMock()
+
             def __init__(self, config):
                 pass
 
         class FakeObjStorageClient:
+            api_client = MagicMock()
+
             def __init__(self, config):
                 pass
 
@@ -845,10 +851,99 @@ class TestStackITProviderTokenEndpointErrors:
         self._set_token_endpoint(monkeypatch, status)
         provider = self._make_provider(key_path)
 
-        assert provider._get_project_name() == ""
-        with pytest.raises(requests.RequestException):
+        with pytest.raises(StackITAPIError, match="access token"):
+            provider._get_project_name()
+        with pytest.raises(StackITAPIError, match="access token"):
             provider.generate_regional_clients("iaas")
         with pytest.raises(StackITAPIError):
             StackitProvider.test_connection(
                 project_id=self.PROJECT_ID, service_account_key_path=key_path
             )
+
+    def test_unusable_key_file_is_fatal_without_leaking_it(self, tmp_path, key_path):
+        key_file = tmp_path / "malformed.json"
+        key_file.write_text('{"privateKey": "super-secret-material"}')
+
+        with pytest.raises(StackITAPIError) as error:
+            self._make_provider(str(key_file))._get_project_name()
+
+        assert "super-secret-material" not in str(error.value)
+        assert error.value.__suppress_context__
+
+    def test_unavailable_token_endpoint_stops_the_cli(
+        self, monkeypatch, key_path, tmp_path
+    ):
+        """The scan must not finish with exit code 0 and no findings."""
+        from prowler.__main__ import prowler
+
+        self._set_token_endpoint(monkeypatch, 503)
+        monkeypatch.setenv("STACKIT_SERVICE_ACCOUNT_KEY_PATH", key_path)
+        monkeypatch.setenv("STACKIT_PROJECT_ID", self.PROJECT_ID)
+        monkeypatch.setattr(
+            "sys.argv", ["prowler", "stackit", "--no-banner", "-o", str(tmp_path)]
+        )
+
+        with pytest.raises(SystemExit) as exit_error:
+            prowler()
+
+        assert exit_error.value.code == 1
+
+    @pytest.mark.parametrize(
+        "login_status, expected_error",
+        [
+            (200, None),
+            (400, StackITInvalidTokenError),
+            (503, requests.RequestException),
+        ],
+    )
+    def test_rejected_refresh_token_logs_in_again_with_the_key(
+        self, monkeypatch, key_path, login_status, expected_error
+    ):
+        """Only a rejected login, not a rejected refresh, means a bad key."""
+        grants = []
+
+        def send(_session, request, **_kwargs):
+            response = requests.Response()
+            response.request = request
+            response.url = request.url
+            response.headers["Content-Type"] = "application/json"
+            response.status_code = 200
+            body = {"items": []}
+            if request.url.endswith("/token"):
+                is_refresh = "grant_type=refresh_token" in request.body
+                is_first_login = not grants
+                grants.append("refresh" if is_refresh else "login")
+                if is_refresh:
+                    response.status_code = 400
+                elif not is_first_login:
+                    response.status_code = login_status
+                # The first token is already inside the renewal window
+                lifetime = 60 if is_first_login else 3600
+                body = {
+                    "access_token": jwt.encode(
+                        {"exp": int(time.time()) + lifetime}, "x" * 32
+                    ),
+                    "refresh_token": jwt.encode(
+                        {"exp": int(time.time()) + 86400}, "x" * 32
+                    ),
+                }
+            response._content = json.dumps(body).encode()
+            return response
+
+        monkeypatch.setattr(requests.Session, "send", send)
+        client = self._make_provider(key_path).generate_regional_clients("iaas")["eu01"]
+
+        def list_servers():
+            try:
+                return client.list_servers(project_id=self.PROJECT_ID, region="eu01")
+            except Exception as error:
+                StackitProvider.handle_api_error(error)
+
+        if expected_error:
+            with pytest.raises(expected_error):
+                list_servers()
+        else:
+            assert list_servers().items == []
+        assert grants[0] == "login"
+        assert "refresh" in grants
+        assert grants[-1] == "login"
