@@ -4042,11 +4042,11 @@ requires-dist = [
     { name = "schema", specifier = "==0.7.5" },
     { name = "shodan", specifier = "==1.31.0" },
     { name = "slack-sdk", specifier = "==3.39.0" },
-    { name = "stackit-core", specifier = "==0.2.0" },
-    { name = "stackit-iaas", specifier = "==1.4.0" },
-    { name = "stackit-objectstorage", specifier = "==1.4.0" },
-    { name = "stackit-resourcemanager", specifier = "==0.8.0" },
-    { name = "stackit-ske", specifier = "==1.12.0" },
+    { name = "stackit-core", specifier = "==0.4.0" },
+    { name = "stackit-iaas", specifier = "==1.7.0" },
+    { name = "stackit-objectstorage", specifier = "==1.7.0" },
+    { name = "stackit-resourcemanager", specifier = "==0.12.0" },
+    { name = "stackit-ske", specifier = "==1.13.0" },
     { name = "tabulate", specifier = "==0.9.0" },
     { name = "truststore", specifier = "==0.10.4" },
     { name = "tzlocal", specifier = "==5.3.1" },
@@ -5182,7 +5182,7 @@ wheels = [
 
 [[package]]
 name = "stackit-core"
-version = "0.2.0"
+version = "0.4.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cryptography" },
@@ -5191,14 +5191,14 @@ dependencies = [
     { name = "requests" },
     { name = "urllib3" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/24/90/20f9ec7387eec4067cfd3d29055d0e2b5e1e0322c601a7f48125fd8ea35f/stackit_core-0.2.0.tar.gz", hash = "sha256:b8af91877cdb060d6969a303d8cf20bc0b33b345afd91f679c44a987381e2d47", size = 8987, upload-time = "2025-06-12T08:24:45.251Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/61/ad/1175f0128a7d1cace39efed1b66fb316cdda149871edeb6ebbb0be6891d5/stackit_core-0.4.0.tar.gz", hash = "sha256:670a07f640c2ae8022b8ae4076491df2c7b6f5b2d12f4c7e10e6ccb07e11f220", size = 11710, upload-time = "2026-10-21T14:40:24.381Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ab/b4/7b53187ce68956870d864ccb9ccfb68066c9df9de1c9568fd2feb03c4504/stackit_core-0.2.0-py3-none-any.whl", hash = "sha256:04632fc6742790d08ddfcb7f2313e04d1254827397a80250f838a2f81b92645b", size = 10240, upload-time = "2025-06-12T08:24:44.214Z" },
+    { url = "https://files.pythonhosted.org/packages/f9/a2/5ffefe77d96fb32f07b3cb9d70fcd8c819af05e33437d39468f648011ce7/stackit_core-0.4.0-py3-none-any.whl", hash = "sha256:a5011cdb23cbbcf83952dfb36c5b4d854b9b1a4e79ead7ff8262c671e95d707c", size = 10890, upload-time = "2026-10-21T14:40:23.54Z" },
 ]
 
 [[package]]
 name = "stackit-iaas"
-version = "1.4.0"
+version = "1.7.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pydantic" },
@@ -5206,14 +5206,14 @@ dependencies = [
     { name = "requests" },
     { name = "stackit-core" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/52/07/24e65278300d5c3cb19cb1660bff924c80812cf8aad3e715f826bae5aa80/stackit_iaas-1.4.0.tar.gz", hash = "sha256:93523b23442350c7ebefd9129485c4c2a539f694a9c36a0f8edfaba9862057ea", size = 116236, upload-time = "2026-05-13T09:43:15.996Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4e/de/a51075c2ca7aac22029d53de92b5f0f47a210ee35737c88e0756603a6d2a/stackit_iaas-1.7.0.tar.gz", hash = "sha256:05238a4447fa0e630b226e66bb07aa30a2c2b92d6c8c27366ff526f328ebb239", size = 121721, upload-time = "2026-10-19T11:08:28.027Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/08/51/2201164d7bfacf47539888c735f10f6320c188252384957aa1b23121a210/stackit_iaas-1.4.0-py3-none-any.whl", hash = "sha256:3f4a32321b57ac238f73e5d660c6428186b92cc0425c1f0783ba801e377149d9", size = 316588, upload-time = "2026-05-13T09:43:14.943Z" },
+    { url = "https://files.pythonhosted.org/packages/ae/df/4c92e107b8cee19d1a34bc0538394351f790687ced7de5af4194edc07cf5/stackit_iaas-1.7.0-py3-none-any.whl", hash = "sha256:664273ea6664b65f7ceb5f60f9d1690204f7edb2a2f06d05ead65de016ab2ea8", size = 333034, upload-time = "2026-10-19T11:08:26.86Z" },
 ]
 
 [[package]]
 name = "stackit-objectstorage"
-version = "1.4.0"
+version = "1.7.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pydantic" },
@@ -5221,14 +5221,14 @@ dependencies = [
     { name = "requests" },
     { name = "stackit-core" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/90/80/b790756af40a5c6d979dd688b2557394ac54b594eb4c08edc33157ba890f/stackit_objectstorage-1.4.0.tar.gz", hash = "sha256:4a3812b4de102b199f061706a802909f9e53ae9b0858769d5bd720f814c8bdbe", size = 31814, upload-time = "2026-05-13T09:43:05.027Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/19/9b/7d2ae422986952e2ab0b2848cedf4dfdb0939a8fb1063b5c2c8acdffe142/stackit_objectstorage-1.7.0.tar.gz", hash = "sha256:ad2381b2dff922fb3ed1ee33f8804a86821fe7bc576cc4839299b3ec78797311", size = 32830, upload-time = "2026-10-19T09:47:20.334Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/68/f1/ffa8d5e2ec9f818c72a6f045691364eb4e927ee86641993a70882d00205a/stackit_objectstorage-1.4.0-py3-none-any.whl", hash = "sha256:1a3285c6840d95cff591d84fd21803575cb0d010c398e6575ed92987b9c39866", size = 65061, upload-time = "2026-05-13T09:43:04.13Z" },
+    { url = "https://files.pythonhosted.org/packages/3a/95/5773021965ee5a7abd68ff35ded3c6070fd9018e2eb4e36c67bd473b45a8/stackit_objectstorage-1.7.0-py3-none-any.whl", hash = "sha256:bff0c7b15e501956b3c2053051322937719fc5a1d7ea5f295cb0ea9436d2864e", size = 68374, upload-time = "2026-10-19T09:47:18.842Z" },
 ]
 
 [[package]]
 name = "stackit-resourcemanager"
-version = "0.8.0"
+version = "0.12.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pydantic" },
@@ -5236,14 +5236,14 @@ dependencies = [
     { name = "requests" },
     { name = "stackit-core" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/23/2d/f458f18e48ed2b1c83df52cff7dbdfd5dd904fb2980ffd9385876e47bbd9/stackit_resourcemanager-0.8.0.tar.gz", hash = "sha256:f44542beab4130857f5a7f465cf02defeef657bdf63c1beeb3102f0ba3c003fe", size = 33943, upload-time = "2026-05-13T09:43:08.667Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/cd/b9/19526d2516b2b168617bf4faf58c5bdad229650a98d5b47eeed514fb8042/stackit_resourcemanager-0.12.0.tar.gz", hash = "sha256:3f879b662f6f18fa024d259fb245e1191d3e41bdec2fbd284e204df66fffe193", size = 34638, upload-time = "2026-10-27T15:58:59.612Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c7/9c/38a74d0f7a89b4320f6d2366fb660638bda8860daa08748b12c713d84381/stackit_resourcemanager-0.8.0-py3-none-any.whl", hash = "sha256:dd04bb8353d041a137c4dcba190beabded7acfaff1bc98b218fce20a99389ebc", size = 81288, upload-time = "2026-05-13T09:43:07.81Z" },
+    { url = "https://files.pythonhosted.org/packages/b0/cc/76c3ae44445978c87fb976794e1f0956b1df403fed199411c1b170d579fa/stackit_resourcemanager-0.12.0-py3-none-any.whl", hash = "sha256:4f94c590d78031eebbb054650d22fc955dab145e57a34b0580643c7df9e23575", size = 82012, upload-time = "2026-10-27T15:58:58.506Z" },
 ]
 
 [[package]]
 name = "stackit-ske"
-version = "1.12.0"
+version = "1.13.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pydantic" },
@@ -5251,9 +5251,9 @@ dependencies = [
     { name = "requests" },
     { name = "stackit-core" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/cd/9e/df3ad585cb96d028354f4253568e9879d81bb9395d5ebfa268fa9350e2df/stackit_ske-1.12.0.tar.gz", hash = "sha256:62814279f3b7fb2387648f92d14453a8905ad60115c07579f2741ddb7d1fcc94", size = 37239, upload-time = "2026-06-30T11:18:49.39Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/fe/78/66f8738d2dc6842e570f0dc57565fbba66a1fb51f89764694b61a637ea24/stackit_ske-1.13.0.tar.gz", hash = "sha256:068fe2fc15641034895a2dd555963a843890d6cca0160cb0434350f205f6f048", size = 37263, upload-time = "2026-07-20T08:00:40.766Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/00/37/dc54fb7185a2d4da37308322ea1a7b992312030b2e37262de4eb4003f5c7/stackit_ske-1.12.0-py3-none-any.whl", hash = "sha256:45bd8084d87f14f818b3d7e824450248c8784ed204ca1b2dc108f491dcbdb1a3", size = 93142, upload-time = "2026-06-30T11:18:48.233Z" },
+    { url = "https://files.pythonhosted.org/packages/98/bb/75b48ae901eb75f6c0b7bb5b3fc900e8fde6745cf4d88b19e9ff52b8c525/stackit_ske-1.13.0-py3-none-any.whl", hash = "sha256:d2048f70a18f3a1c39064acda46b5f5bcc097220f2bdd5d5212a5d0643dd22be", size = 93059, upload-time = "2026-07-20T08:00:39.72Z" },
 ]
 
 [[package]]

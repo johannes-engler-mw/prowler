@@ -5,6 +5,7 @@ import pathlib
 from typing import Optional
 from uuid import UUID
 
+import requests
 from colorama import Style
 
 # The StackIT SDK is a hard dependency of the provider (declared in
@@ -236,6 +237,9 @@ class StackitProvider(Provider):
         """Generate regional API clients for the given service.
 
         Returns dict: {"eu01": DefaultApi_client, "eu02": DefaultApi_client}
+
+        Raises:
+            StackITInvalidTokenError: If the token endpoint rejects the key
         """
         api_class = self._SERVICE_API_CLASS.get(service, IaasDefaultApi)
         regional_clients = {}
@@ -249,7 +253,11 @@ class StackitProvider(Provider):
                     self._service_account_key_path,
                     self._service_account_key,
                 )
-                client = api_class(config)
+                try:
+                    # The SDK mints the first access token here
+                    client = api_class(config)
+                except requests.RequestException as error:
+                    self.handle_api_error(error)
                 client.region = region  # Attach region attribute
                 regional_clients[region] = client
 
@@ -448,8 +456,9 @@ class StackitProvider(Provider):
             str: The project name, or empty string if unavailable.
 
         Raises:
-            StackITInvalidTokenError: If the credentials are rejected with a
-                401 response when contacting Resource Manager.
+            StackITInvalidTokenError: If the credentials are rejected by the
+                token endpoint, or with a 401 response when contacting
+                Resource Manager.
         """
         try:
             with suppress_stderr():
@@ -476,6 +485,8 @@ class StackitProvider(Provider):
             return project_name
 
         except Exception as e:
+            if self._get_key_rejection_status(e):
+                self.handle_api_error(e)
             status = getattr(e, "status", None)
             if status == 401:
                 # Bad credentials are a hard failure even at the cosmetic
@@ -507,6 +518,28 @@ class StackitProvider(Provider):
             return ""
 
     @staticmethod
+    def _get_key_rejection_status(exception: Exception) -> Optional[int]:
+        """
+        Return the HTTP status with which the token endpoint rejected the key.
+
+        When the SDK cannot mint an access token it raises a generic
+        ``RequestException`` whose cause holds the HTTP response. Only client
+        errors about the credentials count as a rejection, so an outage or
+        rate limit is not reported as an invalid key.
+
+        Args:
+            exception: The exception caught from the StackIT SDK
+
+        Returns:
+            Optional[int]: The HTTP status, or None if the key was not rejected
+        """
+        if not isinstance(exception, requests.RequestException):
+            return None
+        response = getattr(exception.__cause__, "response", None)
+        status = getattr(response, "status_code", None)
+        return status if status in (400, 401, 403) else None
+
+    @staticmethod
     def handle_api_error(exception: Exception) -> None:
         """
         Centralized handler for StackIT API errors across all services.
@@ -521,11 +554,12 @@ class StackitProvider(Provider):
 
         Raises:
             StackITInvalidTokenError: If the error is a 401 Unauthorized or
-                a 403 Forbidden response
+                a 403 Forbidden response, or the token endpoint rejected the key
             Exception: Re-raises the original exception otherwise
         """
         status = getattr(exception, "status", None)
-        if status == 401:
+        rejection_status = StackitProvider._get_key_rejection_status(exception)
+        if status == 401 or rejection_status:
             logger.critical(
                 "StackIT service account key was rejected. Verify the key "
                 "file referenced by STACKIT_SERVICE_ACCOUNT_KEY_PATH is the "
@@ -534,7 +568,7 @@ class StackitProvider(Provider):
             raise StackITInvalidTokenError(
                 file="stackit_provider.py",
                 original_exception=None,  # Don't include verbose HTTP details
-                message="StackIT service account key was rejected (401)",
+                message=f"StackIT service account key was rejected ({rejection_status or status})",
             )
         if status == 403:
             logger.critical(

@@ -1,10 +1,14 @@
 """Tests for StackIT Provider input validation."""
 
+import json
 import types
 from argparse import Namespace
 from unittest.mock import patch
 
 import pytest
+import requests
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 
 import prowler.providers.common.provider as common_provider
 import prowler.providers.stackit.stackit_provider as stackit_provider_module
@@ -510,3 +514,100 @@ class TestGenerateRegionalClients:
 
         assert "eu01" in clients
         assert isinstance(clients["eu01"], FakeIaasClient)
+
+
+class TestStackITProviderTokenEndpointErrors:
+    """The real SDK raises while building a client when no token is minted."""
+
+    PROJECT_ID = "12345678-1234-1234-1234-123456789abc"
+
+    @pytest.fixture
+    def key_path(self, tmp_path, monkeypatch):
+        for variable in (
+            "STACKIT_SERVICE_ACCOUNT_KEY_PATH",
+            "STACKIT_SERVICE_ACCOUNT_TOKEN",
+            "STACKIT_PRIVATE_KEY_PATH",
+            "STACKIT_CREDENTIALS_PATH",
+            "STACKIT_TOKEN_BASEURL",
+        ):
+            monkeypatch.delenv(variable, raising=False)
+        private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        key_file = tmp_path / "sa-key.json"
+        key_file.write_text(
+            json.dumps(
+                {
+                    "id": "key-id",
+                    "publicKey": "public-key",
+                    "createdAt": "2026-01-01T00:00:00.000+00:00",
+                    "keyType": "USER_MANAGED",
+                    "keyOrigin": "GENERATED",
+                    "keyAlgorithm": "RSA_2048",
+                    "active": True,
+                    "credentials": {
+                        "kid": "key-id",
+                        "iss": "issuer",
+                        "sub": "subject",
+                        "aud": "audience",
+                        "privateKey": private_key.private_bytes(
+                            serialization.Encoding.PEM,
+                            serialization.PrivateFormat.PKCS8,
+                            serialization.NoEncryption(),
+                        ).decode(),
+                    },
+                }
+            )
+        )
+        return str(key_file)
+
+    def _set_token_endpoint(self, monkeypatch, status=None):
+        """Answer with an HTTP status, or be unreachable when it is None."""
+
+        def send(_session, request, **_kwargs):
+            assert request.url.endswith("/token")
+            if status is None:
+                raise requests.ConnectionError("unreachable")
+            response = requests.Response()
+            response.status_code = status
+            response.request = request
+            response.url = request.url
+            response._content = b"{}"
+            return response
+
+        monkeypatch.setattr(requests.Session, "send", send)
+
+    def _make_provider(self, key_path):
+        provider = object.__new__(StackitProvider)
+        provider._service_account_key_path = key_path
+        provider._service_account_key = None
+        provider._project_id = self.PROJECT_ID
+        provider._audited_regions = {"eu01"}
+        return provider
+
+    @pytest.mark.parametrize("status", [400, 401, 403])
+    def test_rejected_key_raises_invalid_token(self, monkeypatch, key_path, status):
+        self._set_token_endpoint(monkeypatch, status)
+        provider = self._make_provider(key_path)
+
+        with pytest.raises(StackITInvalidTokenError):
+            provider._get_project_name()
+        with pytest.raises(StackITInvalidTokenError):
+            provider.generate_regional_clients("iaas")
+        with pytest.raises(StackITInvalidTokenError):
+            StackitProvider.test_connection(
+                project_id=self.PROJECT_ID, service_account_key_path=key_path
+            )
+
+    @pytest.mark.parametrize("status", [None, 429, 503])
+    def test_unavailable_token_endpoint_is_not_a_rejected_key(
+        self, monkeypatch, key_path, status
+    ):
+        self._set_token_endpoint(monkeypatch, status)
+        provider = self._make_provider(key_path)
+
+        assert provider._get_project_name() == ""
+        with pytest.raises(requests.RequestException):
+            provider.generate_regional_clients("iaas")
+        with pytest.raises(StackITAPIError):
+            StackitProvider.test_connection(
+                project_id=self.PROJECT_ID, service_account_key_path=key_path
+            )
