@@ -249,12 +249,12 @@ class StackitProvider(Provider):
 
         for region in service_regions:
             with suppress_stderr():
-                config = self._build_sdk_configuration(
-                    self._service_account_key_path,
-                    self._service_account_key,
-                )
                 try:
-                    # The SDK mints the first access token here
+                    # The SDK mints the first access token while building these
+                    config = self._build_sdk_configuration(
+                        self._service_account_key_path,
+                        self._service_account_key,
+                    )
                     client = api_class(config)
                 except requests.RequestException as error:
                     self.handle_api_error(error)
